@@ -2216,3 +2216,87 @@ fn the_missing_footage_default_holds_for_reference_params_and_null() {
     assert!(!out.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `--automation-allow-scripts`: a confined agent's script runs, and is held to the roots like
+/// the agent: each command it runs, each file its `File` objects reach, and no scheduled task.
+#[test]
+fn a_confined_script_runs_only_inside_the_roots() {
+    use crate::confine::Confinement;
+    let base = std::env::temp_dir().join(format!("ec-mcp-confined-script-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (read, write, outside) = (base.join("in"), base.join("out"), base.join("elsewhere"));
+    for d in [&read, &write, &outside] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(read.join("words.txt"), "inside").unwrap();
+    std::fs::write(outside.join("secret.txt"), "outside").unwrap();
+    let js = |s: &std::path::Path| serde_json::to_string(&s.to_string_lossy()).unwrap();
+    let session = || {
+        let mut sess = Session::default();
+        effectcraft_script::install(&mut sess);
+        McpServer::new(Backend::headless(sess))
+    };
+    let confinement = || Confinement::new(std::slice::from_ref(&read), std::slice::from_ref(&write)).unwrap();
+
+    // Without the option: refused, saying how to allow it.
+    let mut s = session();
+    s.backend().confine(confinement());
+    let (c, err) = call(&mut s, "run_script", json!({"code": "1"}));
+    assert!(err && c[0]["text"].as_str().unwrap().contains("--automation-allow-scripts"), "{c:?}");
+
+    let mut s = session();
+    s.backend().confine(confinement().allowing_scripts());
+    let r = call_json(
+        &mut s,
+        "run_script",
+        json!({"code": "app.beginUndoGroup('Loop'); var c = app.project.items.addComp('Loop', 64, 64, 1, 1, 24); for (var i = 0; i < 10; i++) c.layers.addSolid([1, 0, 0], 'S' + i, 64, 64, 1); app.endUndoGroup(); c.numLayers"}),
+    );
+    assert_eq!(r["result"], json!(10), "{r}");
+    let layers = |s: &mut McpServer| {
+        call_json(s, "execute_command", json!({"command": "project.summary"}))["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["name"] == "Loop")
+            .map(|i| i["layers"].as_u64().unwrap_or(0))
+            .sum::<u64>()
+    };
+    assert_eq!(layers(&mut s), 10);
+    call_json(&mut s, "undo", json!({}));
+    assert_eq!(layers(&mut s), 0, "one undo takes the whole undo group back");
+
+    // Its files: read and written inside the roots, never outside.
+    let r = call_json(
+        &mut s,
+        "run_script",
+        json!({"code": format!("var f = new File({}); f.open('r'); var t = f.read(); f.close(); t", js(&read.join("words.txt")))}),
+    );
+    assert_eq!(r["result"], json!("inside"), "{r}");
+    let r =
+        call_json(&mut s, "run_script", json!({"code": format!("var f = new File({}); f.open('w'); f.write('made'); f.close()", js(&write.join("made.txt")))}));
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert_eq!(std::fs::read_to_string(write.join("made.txt")).unwrap(), "made");
+    for code in [
+        format!(
+            "var f = new File({}); f.open('r'); var t = f.read(); f.close(); if (t != '') throw 'read ' + t; throw 'empty'",
+            js(&outside.join("secret.txt"))
+        ),
+        format!(
+            "var f = new File({}); if (!f.open('w')) throw 'no'; f.write('x'); f.close(); if (!new File({}).exists) throw 'no'",
+            js(&outside.join("w.txt")),
+            js(&outside.join("w.txt"))
+        ),
+        format!("var f = new File({}); if (!f.open('w')) throw 'no'; f.write('x'); f.close()", js(&read.join("w.txt"))),
+        format!("app.open(new File({}))", js(&outside.join("secret.txt"))),
+        "app.scheduleTask('1', 10, false)".to_string(),
+    ] {
+        let r = call_json(&mut s, "run_script", json!({"code": code}));
+        assert_eq!(r["ok"], json!(false), "{code}: {r}");
+    }
+    assert!(!outside.join("w.txt").exists() && !read.join("w.txt").exists());
+    // Nor inside a batch, whose steps run past the check.
+    let (_, err) =
+        call(&mut s, "execute_command", json!({"command": "engine.batch", "params": {"steps": [{"command": "script.run", "params": {"code": "1"}}]}}));
+    assert!(err);
+    let _ = std::fs::remove_dir_all(&base);
+}

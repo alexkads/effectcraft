@@ -40,6 +40,13 @@ pub trait Services: Send + Sync {
         Ok(bytes)
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()>;
+    /// Whether a script may read (`write` false) or write `path` though Settings ▸ Scripting &
+    /// Expressions doesn't let scripts reach files there: an agent's confined session lets its
+    /// scripts reach its own folders (`effectcraft-cli mcp --automation-allow-scripts`). By
+    /// default, nothing more than the settings allow.
+    fn script_access(&self, _path: &str, _write: bool) -> bool {
+        false
+    }
     /// Whether a file exists (the background footage check after open).
     fn exists(&self, path: &str) -> bool {
         std::path::Path::new(path).exists()

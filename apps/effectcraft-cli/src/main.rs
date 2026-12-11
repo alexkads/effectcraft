@@ -159,6 +159,8 @@ const USAGE: &str = "usage: effectcraft-cli <info|commands|exec|run|props|get|se
                                            writes under a write root (repeatable; one write root unless
                                            --headless); without a root, that direction is denied in a
                                            session without a window; scripts are refused
+      [--automation-allow-scripts]         headless only: run_script runs, each command it runs and
+                                           each file it reaches checked against the roots
       [--bridge PORT]                      deprecated: drives `effectcraft --control PORT`
 options: --project F.ecproj | --demo | --empty   --save | --save-as F   --bridge PORT   --json   --gpu
 <comp>: id or name, '-' = active comp; <layer>: id, '#n' or name; <value>: JSON or bare string";
@@ -224,6 +226,7 @@ const VALUED: &[&str] = &[
 /// Options without a value. Any other `--option` is a usage error.
 const FLAGS: &[&str] = &[
     "--json",
+    "--automation-allow-scripts",
     "--fixes",
     "--save",
     "--demo",
@@ -911,6 +914,10 @@ fn mcp_backend(args: &Args) -> Result<Backend, Failure> {
         None => None,
     };
     let headless = args.flag("--headless") || args.flag("--autosave") || args.project.is_some() || args.flag("--demo") || args.flag("--empty");
+    let scripts = args.flag("--automation-allow-scripts");
+    if scripts && (!headless || args.opt("--bridge").is_some()) {
+        return usage_err("--automation-allow-scripts runs scripts in the session without a window: add --headless");
+    }
     if args.opt("--bridge").is_some() {
         if args.flag("--headless") || when_closed.is_some() {
             return usage_err("--bridge drives one running app: it can't be combined with --headless or --when-closed");
@@ -957,7 +964,8 @@ fn mcp_backend(args: &Args) -> Result<Backend, Failure> {
                 std::fs::create_dir_all(&folder).map_err(|e| Failure::Error(format!("MCP auto-save in {}: {e}", folder.display())))?;
                 read.push(folder);
             }
-            b.confine(effectcraft_automation::confine::Confinement::new(&read, &write)?);
+            let confinement = effectcraft_automation::confine::Confinement::new(&read, &write)?;
+            b.confine(if scripts { confinement.allowing_scripts() } else { confinement });
         }
         open_start_project(&mut b, args, false)?;
         return Ok(b);

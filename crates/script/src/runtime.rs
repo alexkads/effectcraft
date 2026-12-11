@@ -339,6 +339,10 @@ fn native_task(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
         }
         return Ok(JsValue::undefined());
     }
+    // A task runs later, past the check an agent's script runs under.
+    if with_active(|a| Ok(a.session.command_gate.is_some())).unwrap_or(false) {
+        return Err(throw("app.scheduleTask is not available to an agent's script: run the code now instead"));
+    }
     let code = arg_string(args, 1, ctx)?;
     let delay = args.get(2).cloned().unwrap_or_default().to_number(ctx)?;
     let repeat = args.get(3).cloned().unwrap_or_default().to_boolean();
@@ -396,6 +400,9 @@ pub(crate) const GATE: &str = "Preferences ▸ Scripting & Expressions ▸ Allow
 /// writes and listing other folders need the Allow Scripts to Write Files preference.
 fn check_access(s: &Session, path: &str, write: bool) -> Result<std::path::PathBuf, String> {
     let p = normalize(path);
+    if s.services.script_access(&p.to_string_lossy(), write) {
+        return Ok(p);
+    }
     if s.prefs.scripting.allow_scripts_write_files {
         return Ok(p);
     }
