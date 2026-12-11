@@ -32,6 +32,14 @@ in a batch, and the bridge's UI-driving tools (`ui_click`, `ui_key`, `ui_type`, 
 `ui_set`, `script_ui`, `control`) are refused while confined. Only the deprecated `--bridge`
 without roots leaves file access to the app it drives.
 
+`mcp --headless --automation-allow-scripts` lets `run_script` (`script.run` with `code`) through,
+held to the roots like the agent itself: every command the script runs is checked as the agent's
+own, its `File` and `Folder` objects read only inside the roots and write only inside a write root
+(Settings ▸ Scripting & Expressions' file and network access is off while it runs, so it opens no
+socket and runs nothing), and it can't schedule tasks (`app.scheduleTask`). Script files
+(`file.runScript`), `script.run` inside a batch and ScriptUI events stay refused. Each edit is its
+own undo step, as in any session; `app.beginUndoGroup`/`endUndoGroup` make the script one.
+
 These core tools follow the same conventions as FilmCraft #28. Call `tools/list` for
 the full catalog exposed by your current session, including any bridge-only tools:
 

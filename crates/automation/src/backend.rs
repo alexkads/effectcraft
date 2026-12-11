@@ -200,7 +200,27 @@ impl Backend {
             }
         }
         refuse_missing_footage(id, &mut params)?;
+        if id == "script.run" && self.confinement.as_ref().is_some_and(Confinement::allows_scripts) {
+            return self.run_confined_script(params);
+        }
         self.run(id, params)
+    }
+
+    /// `script.run` in a session confined with [`Confinement::allowing_scripts`]: the script runs
+    /// under the session's gate, so each command it runs is checked, and with Settings ▸ Scripting
+    /// & Expressions' file and network access off, so its files are only those
+    /// [`ConfinedServices`] lets it reach and it opens no socket.
+    fn run_confined_script(&mut self, params: Value) -> Result<Value> {
+        let (Some(c), Target::Headless(s)) = (self.confinement.clone(), &mut self.target) else {
+            return Err(Error::BadArgs("`script.run`: scripts run only in a session without a window while file access is confined".into()));
+        };
+        let allowed = std::mem::replace(&mut s.prefs.scripting.allow_scripts_write_files, false);
+        let gate = s.command_gate.replace(c.gate());
+        let r = s.execute_checked("script.run", params);
+        s.command_gate = gate;
+        s.prefs.scripting.allow_scripts_write_files = allowed;
+        s.drain_events();
+        Ok(r?)
     }
 
     fn run(&mut self, id: &str, params: Value) -> Result<Value> {

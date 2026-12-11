@@ -6,13 +6,28 @@ impl Session {
     }
 
     /// Run a command by id. With a [`Session::command_gate`], the gate checks it first; the
-    /// commands it runs in turn are part of it and aren't checked again.
+    /// commands it runs in turn are part of it and aren't checked again, except a script's
+    /// ([`commands::scripts::RUNS_SCRIPTS`]): code the agent wrote, so each command it runs is
+    /// checked as the agent's own (a gate refuses scripts unless it lets them run under it).
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
         if let Some(gate) = self.command_gate.take() {
-            let r = gate(self, id, &params).map_err(EngineError::Other).and_then(|()| self.execute(id, params));
+            let r = gate(self, id, &params).map_err(EngineError::Other).and_then(|()| {
+                if !commands::scripts::RUNS_SCRIPTS.contains(&id) {
+                    return self.execute(id, params);
+                }
+                self.command_gate = Some(gate.clone());
+                let r = self.run_command(id, params);
+                self.command_gate = None;
+                r
+            });
             self.command_gate = Some(gate);
             return r;
         }
+        self.run_command(id, params)
+    }
+
+    /// [`Session::execute`] past the gate.
+    fn run_command(&mut self, id: &str, params: Value) -> Result<Value> {
         if self.script_ui.render_host.is_some() && !crate::scriptui::allowed_during_render(id) {
             return Err(EngineError::Other(crate::scriptui::RENDER_WAIT_MESSAGE.into()));
         }

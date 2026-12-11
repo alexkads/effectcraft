@@ -38,7 +38,12 @@ pub enum Access {
 pub struct Confinement {
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
+    /// `script.run` is let through ([`Confinement::allowing_scripts`]).
+    scripts: bool,
 }
+
+/// How a confined agent's session lets its scripts run.
+const ALLOW_SCRIPTS: &str = "start `effectcraft-cli mcp --headless` with --automation-allow-scripts to run scripts that reach only the automation roots";
 
 /// Commands that run code, act outside the project or open other applications, besides the
 /// commands that run scripts ([`effectcraft_engine::commands::scripts::RUNS_SCRIPTS`]).
@@ -186,7 +191,22 @@ impl Confinement {
         let real = |p: &PathBuf| p.canonicalize().map_err(|e| Error::BadArgs(format!("automation root {}: {e}", p.display())));
         let read = read.iter().map(real).collect::<Result<Vec<_>>>()?;
         let write = write.iter().map(real).collect::<Result<Vec<_>>>()?;
-        Ok(Self { read, write })
+        Ok(Self { read, write, scripts: false })
+    }
+
+    /// Lets `script.run` through (`effectcraft-cli mcp --headless --automation-allow-scripts`).
+    /// It runs under the same checks: each command the script runs is checked as the agent's own
+    /// (`Session::execute` keeps the gate on for a script), the files its `File` and `Folder`
+    /// objects reach must be inside the roots ([`ConfinedServices`]), and it opens no socket and
+    /// schedules no task. The session that runs it must be in-process ([`crate::Backend::exec`]).
+    pub fn allowing_scripts(mut self) -> Self {
+        self.scripts = true;
+        self
+    }
+
+    /// Whether `script.run` is let through.
+    pub fn allows_scripts(&self) -> bool {
+        self.scripts
     }
 
     /// The read roots (resolved); the write roots may be read too.
@@ -319,8 +339,18 @@ impl Confinement {
     /// Check engine command `id` with `params` before it runs. Returns what must still be looked
     /// up and passed to [`Confinement::check_lookup`] for commands that write implicitly.
     pub fn check_command(&self, id: &str, params: &Value) -> Result<Vec<Lookup>> {
-        if REFUSED.contains(&id) || effectcraft_engine::commands::scripts::RUNS_SCRIPTS.contains(&id) {
+        if id == "script.run" && !self.scripts {
+            return Err(Error::BadArgs(format!(
+                "`{id}` is not available while file access is confined (--automation-read-root/--automation-write-root): {ALLOW_SCRIPTS}"
+            )));
+        }
+        if REFUSED.contains(&id) || (effectcraft_engine::commands::scripts::RUNS_SCRIPTS.contains(&id) && id != "script.run") {
             return Err(Error::BadArgs(format!("`{id}` is not available while file access is confined (--automation-read-root/--automation-write-root)")));
+        }
+        // A script's code is checked as it runs, not here: only on its own, never inside a batch,
+        // whose steps run past the session's gate.
+        if id == "script.run" && params.get("path").is_some_and(|p| !p.is_null()) {
+            return Err(Error::BadArgs("`script.run`: give the script as `code` while file access is confined".into()));
         }
         // Scripts can't grant themselves the access the user withheld
         // (`effectcraft_engine::prefs::Scripting::same_permissions`), and neither may a confined
@@ -346,6 +376,9 @@ impl Confinement {
                 // A step's `$N` reference is resolved only as the batch runs: never for a file.
                 if named.iter().chain(mixed).filter_map(|k| inner_params.get(*k)).any(has_reference) {
                     return Err(Error::BadArgs(format!("`{inner}` in a batch: file paths can't be `$N` references while file access is confined")));
+                }
+                if effectcraft_engine::commands::scripts::RUNS_SCRIPTS.contains(&inner) {
+                    return Err(Error::BadArgs(format!("`{inner}` in a batch: run a script on its own while file access is confined")));
                 }
                 if !self.check_command(inner, &inner_params)?.is_empty() {
                     return Err(Error::BadArgs(format!("`{inner}` writes to its project's or queue's files: run it on its own while file access is confined")));
@@ -670,6 +703,9 @@ impl Services for ConfinedServices {
     }
     fn full_path(&self, path: &str) -> Option<String> {
         self.inner.full_path(path)
+    }
+    fn script_access(&self, path: &str, write: bool) -> bool {
+        self.confinement.scripts && self.confinement.check(path, if write { Access::Write } else { Access::Read }).is_ok()
     }
 }
 
