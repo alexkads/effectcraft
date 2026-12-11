@@ -1251,6 +1251,8 @@ pub const TIME_DEPENDENT: &[&str] = &[
     "ec.noise.removegrain",
     "ec.noise.noisealpha",
     "ec.noise.noisehlsauto",
+    // Film Dust draws new specks and hairs every frame.
+    "ec.noise.filmdust",
     "ec.obsolete.lightning",
     "ec.text.timecode",
     "ec.text.numbers",
