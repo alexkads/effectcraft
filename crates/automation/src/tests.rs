@@ -1468,8 +1468,9 @@ fn automation_roots_confine_file_access() {
     ] {
         let msg = denied(&mut s, "execute_command", json!({"command": id, "params": params}));
         assert!(msg.contains("not available while file access is confined"), "{id}: {msg}");
+        // In a batch the refusal says to run it on its own (#1): a script runs only as one call.
         let msg = denied(&mut s, "batch", json!({"steps": [{"command": id, "params": params}]}));
-        assert!(msg.contains("not available while file access is confined"), "{id}: {msg}");
+        assert!(msg.contains("run a script on its own while file access is confined"), "{id}: {msg}");
     }
     // Writes to the files the agent named: none outside.
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "only the unconfined save");
@@ -1563,7 +1564,7 @@ fn automation_roots_refuse_running_script_code() {
     }
     // Including as a batch step.
     let msg = refused(&mut s, "batch", json!({"steps": [{"command": "window.scriptPanel", "params": {"name": "x.jsx"}}]}));
-    assert!(msg.contains("not available while file access is confined"), "{msg}");
+    assert!(msg.contains("run a script on its own while file access is confined"), "{msg}");
     // What scripts may do stays as the user left it, by either spelling of the setting.
     for params in [
         json!({"key": "scripting.allowScriptsWriteFiles", "value": true}),
